@@ -1,0 +1,340 @@
+-- BINDING_HEADER_AUTOINVITE = "Auto Invite"
+AutoInviteOptions = {};
+local Realm;
+local Player;
+
+local OUTPUT_HEADER = "|cFF8338ECAutoInvite|r ";
+
+local DEFAULT_INV_MESSAGE = "1";
+
+local OPTION_DEBUG = "Debug";
+local OPTION_ENABLED = "Enabled";
+local OPTION_DISABLE_ON_LOGIN = "Disable_On_Login";
+local OPTION_MESSAGE = "Message";
+local OPTION_GUILD_ENABLED = "Guild_Enabled";
+local OPTION_WHISPER_ENABLED = "Whisper_Enabled";
+local OPTION_RAID_ENABLED = "Raid";
+local OPTION_AUTO_PROMOTE_NAMES = "Auto_Promote_Names";
+
+local RESET_COLOR_TEXT = "|r";
+local GREEN_TEXT = "|cFF55A630";
+local RED_TEXT = "|cFFEF233C";
+
+--------------------------------------------------------------------------------------------------
+-- See AutoInvite_HandleRaidRosterUpdate function for more info/notes about this global variable.
+--------------------------------------------------------------------------------------------------
+local HandleRaidRosterUpdate_ExecutedTime = nil;
+
+--------------------------------------------------------------------------------------------------
+-- Helper functions
+--------------------------------------------------------------------------------------------------
+
+function AutoInvite_CommandOptionStatus(option, text, command)
+    if (command == nil) then
+        command = string.lower(text)
+    end
+    AutoInvite_Print(text .. ": " .. AutoInvite_GetOptionBoolText(option));
+    AutoInvite_Print(" - Change with /ai " .. command .. " [on | off]");
+end
+
+function AutoInvite_DebugEnabled()
+    return AutoInviteOptions[Realm][Player][OPTION_DEBUG];
+end
+
+function AutoInvite_DisableOption(option)
+    AutoInviteOptions[Realm][Player][option] = 0;
+    AutoInvite_OptionsChanged();
+end
+
+function AutoInvite_EnableOption(option)
+    AutoInviteOptions[Realm][Player][option] = 1;
+    AutoInvite_OptionsChanged();
+end
+
+function AutoInvite_GetOption(option)
+    return AutoInviteOptions[Realm][Player][option];
+end
+
+function AutoInvite_GetOptionBoolText(option)
+    if AutoInviteOptions[Realm][Player][option] == 1 then
+        return GREEN_TEXT .. "on" .. RESET_COLOR_TEXT;
+    else
+        return RED_TEXT .. "off" .. RESET_COLOR_TEXT;
+    end
+end
+
+function AutoInvite_Print(msg)
+    DEFAULT_CHAT_FRAME:AddMessage(OUTPUT_HEADER .. msg);
+end
+
+function AutoInvite_PrintDebug(msg)
+    local ok, debug_enabled = pcall(AutoInvite_DebugEnabled);
+    if (not ok) then
+        do return end;
+    end
+    if (debug_enabled ~= 1) then
+        do return end;
+    end
+
+    DEFAULT_CHAT_FRAME:AddMessage(OUTPUT_HEADER .. " DEBUG " .. msg);
+end
+
+--------------------------------------------------------------------------------------------------
+-- Events
+--------------------------------------------------------------------------------------------------
+
+function AutoInvite_OnLoad(self)
+    self:RegisterEvent("PLAYER_ENTERING_WORLD");
+    AutoInviteFrame = self;
+
+    SlashCmdList["AutoInvite"] = AutoInvite_Command;
+    SLASH_AutoInvite1 = "/ainv";
+    SLASH_AutoInvite2 = "/ai";
+    SLASH_AutoInvite3 = "/autoinvite";
+end
+
+function AutoInvite_OnEvent(self, event, ...)
+    AutoInvite_PrintDebug("AutoInvite_OnEvent " .. event);
+
+    if (event == "PLAYER_ENTERING_WORLD") then
+        AutoInvite_Initialize();
+    elseif ((event == "CHAT_MSG_GUILD") or (event == "CHAT_MSG_WHISPER")) then
+        AutoInvite_HandleChatMessage(...);
+    elseif (event == "RAID_ROSTER_UPDATE") then
+        AutoInvite_HandleRaidRosterUpdate();
+    end
+end
+
+function AutoInvite_HandleChatMessage(msg, msg_player)
+    AutoInvite_PrintDebug(msg_player .. " - " .. msg);
+
+    if (string.lower(msg) ~= string.lower(AutoInvite_GetOption(OPTION_MESSAGE))) then
+        AutoInvite_PrintDebug("AutoInvite_HandleChatMessage early exit.");
+        do return end;
+    end
+
+    local num_party_members = GetNumPartyMembers();
+    if (AutoInvite_GetOption(OPTION_RAID_ENABLED) == 0) then
+        if ((IsPartyLeader() and num_party_members < 4) or (num_party_members == 0)) then
+            AutoInvite_PrintDebug("Inviting " .. msg_player);
+            InviteUnit(msg_player);
+        end
+    else
+        if ((num_party_members == 0) or ((IsRaidLeader() or IsRaidOfficer()) and (num_party_members < 40))) then
+            AutoInvite_PrintDebug("Converting to raid and inviting " .. msg_player);
+            ConvertToRaid();
+            InviteUnit(msg_player);
+        end
+    end
+end
+
+function AutoInvite_HandleRaidRosterUpdate()
+    if (IsRaidLeader() == false) then
+        AutoInvite_PrintDebug("AutoInvite_HandleRaidRosterUpdate early exit.");
+        do return end;
+    end
+
+    -- This is a gross global variable to "lock" the HandleRaidRosterUpdate function so it can't
+    --  execute more than once at the same time because this function is triggered whenever the 
+    --  RAID_ROSTER_UPDATE event is fired, and this function calls PromoteToAssistant, which
+    --  will trigger that same event. So if we don't put a lock on this function it will cause
+    --  a race condition, triggering itself over and over, which leads to an infinite loop.
+    AutoInvite_PrintDebug("HandleRaidRosterUpdate_ExecutedTime " .. tostring(HandleRaidRosterUpdate_ExecutedTime));
+    if ((HandleRaidRosterUpdate_ExecutedTime ~= nil) and (GetTime() - HandleRaidRosterUpdate_ExecutedTime) < 30) then
+        do return end;
+    end
+    HandleRaidRosterUpdate_ExecutedTime = GetTime();
+
+    AutoInvite_PrintDebug("AutoInvite_HandleRaidRosterUpdate");
+
+    -- for name, _ in pairs(AutoInviteOptions[Realm][OPTION_AUTO_PROMOTE_NAMES]) do
+    --     PromoteToAssistant(name);
+    --     AutoInvite_PrintDebug("Promoting " .. name);
+    -- end
+end
+
+--------------------------------------------------------------------------------------------------
+-- Initialize
+--------------------------------------------------------------------------------------------------
+
+function AutoInvite_Initialize()
+    AutoInvite_PrintDebug("AutoInvite_Initialize");
+	Player = UnitName("player");
+	Realm = GetRealmName();
+	if AutoInviteOptions == nil then AutoInviteOptions = {} end;
+	if (AutoInviteOptions[Realm] == nil) then AutoInviteOptions[Realm] = {} end;
+	if (AutoInviteOptions[Realm][Player] == nil) then AutoInviteOptions[Realm][Player] = {} end;
+	if (AutoInviteOptions[Realm][Player][OPTION_DEBUG] == nil) then AutoInviteOptions[Realm][Player][OPTION_DEBUG] = 0 end;
+	if (AutoInviteOptions[Realm][Player][OPTION_ENABLED] == nil) then AutoInviteOptions[Realm][Player][OPTION_ENABLED] = 0 end;
+	if (AutoInviteOptions[Realm][Player][OPTION_DISABLE_ON_LOGIN] == nil) then AutoInviteOptions[Realm][Player][OPTION_DISABLE_ON_LOGIN] = 1 end;
+	if (AutoInviteOptions[Realm][Player][OPTION_MESSAGE] == nil) then AutoInviteOptions[Realm][Player][OPTION_MESSAGE] = DEFAULT_INV_MESSAGE end;
+	if (AutoInviteOptions[Realm][Player][OPTION_GUILD_ENABLED] == nil) then AutoInviteOptions[Realm][Player][OPTION_GUILD_ENABLED] = 0 end;
+	if (AutoInviteOptions[Realm][Player][OPTION_WHISPER_ENABLED] == nil) then AutoInviteOptions[Realm][Player][OPTION_WHISPER_ENABLED] = 0 end;
+	if (AutoInviteOptions[Realm][Player][OPTION_RAID_ENABLED] == nil) then AutoInviteOptions[Realm][Player][OPTION_RAID_ENABLED] = 0 end;
+    if (AutoInviteOptions[Realm][OPTION_AUTO_PROMOTE_NAMES] == nil) then AutoInviteOptions[Realm][OPTION_AUTO_PROMOTE_NAMES] = {} end;
+    AutoInvite_PrintDebug("AutoInvite_Initialize DONE");
+
+    if (AutoInvite_GetOption(OPTION_DISABLE_ON_LOGIN) == 1) then
+        AutoInvite_DisableOption(OPTION_ENABLED);
+    end
+
+    AutoInvite_OptionsChanged();
+
+    AutoInvite_Print("loaded. /ai for usage. Current status: " .. AutoInvite_GetOptionBoolText(OPTION_ENABLED));
+end
+
+--------------------------------------------------------------------------------------------------
+-- Command
+--------------------------------------------------------------------------------------------------
+
+function AutoInvite_Command(args)
+    local args = string.gsub(args, "%s{2,}", "");
+
+    local args_split = {};
+    AutoInvite_PrintDebug("args_split");
+    for s in string.gmatch(args, "([^%s]+)") do
+        table.insert(args_split, s);
+        AutoInvite_PrintDebug("args_split: " .. s);
+    end
+
+    AutoInvite_PrintDebug("AutoInvite_Command '" .. args .. "'");
+
+    if (args == "") then
+        AutoInvite_Print("Auto Invite: " .. AutoInvite_GetOptionBoolText(OPTION_ENABLED));
+        AutoInvite_Print(" - Change with /ai [on | off]");
+
+        AutoInvite_CommandOptionStatus(OPTION_GUILD_ENABLED, "Guild");
+        AutoInvite_CommandOptionStatus(OPTION_WHISPER_ENABLED, "Whisper");
+        AutoInvite_CommandOptionStatus(OPTION_RAID_ENABLED, "Raid");
+        AutoInvite_CommandOptionStatus(OPTION_DISABLE_ON_LOGIN, "Disable Auto Invite On Login", "login");
+
+        AutoInvite_Print("Invite message: \"" .. AutoInviteOptions[Realm][Player][OPTION_MESSAGE] .. "\"");
+        AutoInvite_Print(" - Change with /ai <message>");
+    
+    elseif (args == "on") then
+        AutoInvite_EnableOption(OPTION_ENABLED);
+        AutoInvite_Print("Auto Invite on.")
+    elseif (args == "off") then
+        AutoInvite_DisableOption(OPTION_ENABLED);
+        AutoInvite_Print("Auto Invite off.")
+
+    elseif (args == "guild") then
+        AutoInvite_CommandOptionStatus(OPTION_GUILD_ENABLED, "Guild");
+    elseif (args == "guild on") then
+        AutoInvite_EnableOption(OPTION_GUILD_ENABLED);
+        AutoInvite_Print("Guild messages on.")
+    elseif (args == "guild off") then
+        AutoInvite_DisableOption(OPTION_GUILD_ENABLED);
+        AutoInvite_Print("Guild messages off.")
+
+    elseif (args == "whisper") then
+        AutoInvite_CommandOptionStatus(OPTION_WHISPER_ENABLED, "Whisper");
+    elseif (args == "whisper on") then
+        AutoInvite_EnableOption(OPTION_WHISPER_ENABLED);
+        AutoInvite_Print("Whispers on.")
+    elseif (args == "whisper off") then
+        AutoInvite_DisableOption(OPTION_WHISPER_ENABLED);
+        AutoInvite_Print("Whispers off.")
+    
+    elseif (args == "raid") then
+        AutoInvite_CommandOptionStatus(OPTION_RAID_ENABLED, "Raid");
+    elseif (args == "raid on") then
+        AutoInvite_EnableOption(OPTION_RAID_ENABLED);
+        AutoInvite_Print("Raid on.")
+    elseif (args == "raid off") then
+        AutoInvite_DisableOption(OPTION_RAID_ENABLED);
+        AutoInvite_Print("Raid off.")
+    
+    elseif (args == "login") then
+        AutoInvite_CommandOptionStatus(OPTION_DISABLE_ON_LOGIN, "Disable on Login");
+    elseif (args == "login on") then
+        AutoInvite_EnableOption(OPTION_DISABLE_ON_LOGIN);
+        AutoInvite_Print("Auto invite will be disabled on login.")
+    elseif (args == "login off") then
+        AutoInvite_DisableOption(OPTION_DISABLE_ON_LOGIN);
+        AutoInvite_Print("Auto invite will not be disabled on login.")
+    
+    elseif (args == "promote") then
+        AutoInvite_ListPromoteNames();
+    elseif (args_split[1] == "promote") then
+        AutoInvite_UpdatePromoteNames(args_split);
+
+    elseif (args == "debug") then
+        AutoInvite_Print("Debug: " .. AutoInvite_GetOptionBoolText(OPTION_DEBUG));
+        AutoInvite_Print(" - Change with /ai debug [on | off]")
+    elseif (args == "debug on") then
+        AutoInvite_EnableOption(OPTION_DEBUG);
+        AutoInvite_Print("Debug on.")
+    elseif (args == "debug off") then
+        AutoInvite_DisableOption(OPTION_DEBUG);
+        AutoInvite_Print("Debug off.")
+
+    else
+        AutoInviteOptions[Realm][Player][OPTION_MESSAGE] = args;
+        AutoInvite_Print("Updated message: \"" .. AutoInviteOptions[Realm][Player][OPTION_MESSAGE] .. "\"");
+    end
+end
+
+function AutoInvite_ListPromoteNames()
+    AutoInvite_Print("Auto Promote names: ");
+
+    local has_names = false;
+    for name, _ in pairs(AutoInviteOptions[Realm][OPTION_AUTO_PROMOTE_NAMES]) do
+        AutoInvite_Print(name);
+        has_names = true;
+    end
+
+    if (has_names == false) then
+        AutoInvite_Print("No auto promote names currently.");
+    end
+end
+
+function AutoInvite_UpdatePromoteNames(args)
+    AutoInvite_PrintDebug("AutoInvite_UpdatePromoteNames");
+    local first = true;
+    for _, name in pairs(args) do
+        name = string.lower(name);
+
+        if (first == true) then
+            first = false;
+
+        else
+            AutoInvite_PrintDebug(name);
+
+            -- If the name is not in the promote list, add it. Otherwise, remote it.
+            if (AutoInviteOptions[Realm][OPTION_AUTO_PROMOTE_NAMES][name] == nil) then
+                AutoInvite_Print(GREEN_TEXT .. "Added auto promote: " .. name .. RESET_COLOR_TEXT);
+                AutoInviteOptions[Realm][OPTION_AUTO_PROMOTE_NAMES][name] = true;
+            else
+                AutoInvite_Print(RED_TEXT .. "Removed auto promote: " .. name .. RESET_COLOR_TEXT);
+                AutoInviteOptions[Realm][OPTION_AUTO_PROMOTE_NAMES][name] = nil;
+            end
+        end
+    end
+end
+
+--------------------------------------------------------------------------------------------------
+-- Options updated
+--------------------------------------------------------------------------------------------------
+
+function AutoInvite_OptionRegisterOrUnregister(option, event)
+    if (AutoInvite_GetOption(option) == 1) then
+        AutoInvite_PrintDebug("Registered event: " .. event);
+        AutoInviteFrame:RegisterEvent(event);
+    else
+        AutoInvite_PrintDebug("Unregistered event: " .. event);
+        AutoInviteFrame:UnregisterEvent(event);
+    end
+end
+
+function AutoInvite_OptionsChanged()
+    if (AutoInvite_GetOption(OPTION_ENABLED) == 1) then
+        AutoInvite_OptionRegisterOrUnregister(OPTION_GUILD_ENABLED, "CHAT_MSG_GUILD");
+        AutoInvite_OptionRegisterOrUnregister(OPTION_WHISPER_ENABLED, "CHAT_MSG_WHISPER");
+        AutoInviteFrame:RegisterEvent("RAID_ROSTER_UPDATE");
+        AutoInvite_PrintDebug("Registered event: RAID_ROSTER_UPDATE");
+    else
+        AutoInvite_PrintDebug("Unregistered all events");
+        AutoInviteFrame:UnregisterAllEvents();
+    end
+end

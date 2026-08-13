@@ -147,10 +147,12 @@ function AutoInvite_HandleRaidRosterUpdate()
 
     AutoInvite_PrintDebug("AutoInvite_HandleRaidRosterUpdate");
 
-    -- for name, _ in pairs(AutoInviteOptions[Realm][OPTION_AUTO_PROMOTE_NAMES]) do
-    --     PromoteToAssistant(name);
-    --     AutoInvite_PrintDebug("Promoting " .. name);
-    -- end
+    for name, _ in pairs(AutoInviteOptions[Realm][OPTION_AUTO_PROMOTE_NAMES]) do
+        if (UnitIsGroupAssistant(name) == false) then
+            PromoteToAssistant(name);
+            AutoInvite_PrintDebug("Promoting " .. name);
+        end
+    end
 end
 
 --------------------------------------------------------------------------------------------------
